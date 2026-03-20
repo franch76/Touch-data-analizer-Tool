@@ -35,47 +35,115 @@ def annotate_points(ax, xs, ys, labels, y_pad: float):
 
 
 def annotate_boxplot(ax, xs, data, labels, y_pad: float):
-    y_min, y_max = ax.get_ylim()
-    used = []
-    y_span = max(y_max - y_min, 1.0)
-    y_margin = max(y_pad * 0.6, y_span * 0.03)
-    min_gap = max(y_pad * 0.75, y_span * 0.06)
-
-    for i, (x, vals, label) in enumerate(zip(xs, data, labels)):
-        if len(vals) == 0:
+    # Place labels inside the axes using collision-aware row packing in display space.
+    # This avoids clipping (outside axis) and keeps labels readable for dynamic data.
+    _ = y_pad  # kept for compatibility with existing call sites
+    valid_items = []
+    for x, vals, label in zip(xs, data, labels):
+        if len(vals) == 0 or not str(label).strip():
             continue
-        d_min = float(np.min(vals))
-        d_max = float(np.max(vals))
+        valid_items.append((float(x), str(label)))
+    if not valid_items:
+        return
 
-        prefer_top = (i % 2 == 0)
-        if prefer_top:
-            y_text = min(d_max + y_margin, y_max - y_margin * 0.4)
-            va = "bottom"
-        else:
-            y_text = max(d_min - y_margin, y_min + y_margin * 0.4)
-            va = "top"
+    fig = ax.figure
+    fig.canvas.draw()
+    renderer = fig.canvas.get_renderer()
+    axes_bbox = ax.get_window_extent(renderer=renderer)
+    left_px = axes_bbox.x0 + 4.0
+    right_px = axes_bbox.x1 - 4.0
+    top_px = axes_bbox.y1 - 6.0
+    bottom_px = axes_bbox.y0 + 26.0  # keep clear of bottom note text
 
-        for _ in range(18):
-            if all(abs(y_text - uy) > min_gap for uy in used):
-                break
-            if va == "bottom":
-                y_text = min(y_text + y_margin * 0.9, y_max - y_margin * 0.3)
+    def measure_with_font(fontsize: float):
+        items = []
+        for x, label in sorted(valid_items, key=lambda t: t[0]):
+            tmp = ax.text(
+                x,
+                0.0,
+                label,
+                ha="center",
+                va="bottom",
+                fontsize=fontsize,
+                bbox=dict(boxstyle="round,pad=0.12", fc="white", ec="none", alpha=0.8),
+                clip_on=True,
+                visible=False,
+            )
+            bb = tmp.get_window_extent(renderer=renderer)
+            tmp.remove()
+            x_px, _ = ax.transData.transform((x, 0.0))
+            items.append(
+                {
+                    "x_data": x,
+                    "x_px": float(x_px),
+                    "label": label,
+                    "w": float(bb.width),
+                    "h": float(bb.height),
+                }
+            )
+        return items
+
+    def pack_rows(items, row_gap_px: float):
+        rows_right = []
+        row_members = []
+        for it in items:
+            l = max(left_px, it["x_px"] - it["w"] * 0.5)
+            r = min(right_px, it["x_px"] + it["w"] * 0.5)
+            row_idx = None
+            for i, rr in enumerate(rows_right):
+                if l >= rr + 4.0:
+                    row_idx = i
+                    break
+            if row_idx is None:
+                row_idx = len(rows_right)
+                rows_right.append(r)
+                row_members.append([])
             else:
-                y_text = max(y_text - y_margin * 0.9, y_min + y_margin * 0.3)
-        used.append(y_text)
+                rows_right[row_idx] = r
+            row_members[row_idx].append((it, l, r))
+        max_h = max((it["h"] for it in items), default=10.0)
+        required_h = len(row_members) * max_h + max(0, len(row_members) - 1) * row_gap_px
+        available_h = max(0.0, top_px - bottom_px)
+        return row_members, max_h, (required_h <= available_h)
 
-        x_jitter = (-0.16 if i % 2 == 0 else 0.16)
-        ax.text(
-            x + x_jitter,
-            y_text,
-            label,
-            ha="center",
-            va=va,
-            fontsize=5.4,
-            rotation=0,
-            bbox=dict(boxstyle="round,pad=0.12", fc="white", ec="none", alpha=0.8),
-            clip_on=True,
-        )
+    fontsize = 5.4
+    packed = None
+    row_gap_px = 2.0
+    while fontsize >= 4.0:
+        items = measure_with_font(fontsize)
+        row_members, row_h, fits = pack_rows(items, row_gap_px)
+        if fits:
+            packed = (items, row_members, row_h, fontsize)
+            break
+        fontsize -= 0.3
+
+    if packed is None:
+        # Fallback: minimal font and one label per row (still inside axes)
+        fontsize = 4.0
+        items = measure_with_font(fontsize)
+        row_h = max((it["h"] for it in items), default=10.0)
+        row_members = [[(it, max(left_px, it["x_px"] - it["w"] * 0.5), min(right_px, it["x_px"] + it["w"] * 0.5))] for it in items]
+    else:
+        _, row_members, row_h, fontsize = packed
+
+    inv = ax.transData.inverted()
+    for row_idx, members in enumerate(row_members):
+        y_px = top_px - (row_idx + 1) * row_h - row_idx * row_gap_px
+        y_px = max(bottom_px, y_px)
+        for it, _, _ in members:
+            x_px = min(max(it["x_px"], left_px + it["w"] * 0.5), right_px - it["w"] * 0.5)
+            x_data, y_data = inv.transform((x_px, y_px))
+            ax.text(
+                x_data,
+                y_data,
+                it["label"],
+                ha="center",
+                va="bottom",
+                fontsize=fontsize,
+                rotation=0,
+                bbox=dict(boxstyle="round,pad=0.12", fc="white", ec="none", alpha=0.8),
+                clip_on=True,
+            )
 
 
 def apply_xlim_padding(ax, n_groups: int):
