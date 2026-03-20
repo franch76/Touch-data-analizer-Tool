@@ -20,6 +20,8 @@ import pandas as pd
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
+matplotlib.rcParams["font.family"] = ["Malgun Gothic", "NanumGothic", "AppleGothic", "DejaVu Sans"]
+matplotlib.rcParams["axes.unicode_minus"] = False
 
 try:
     import tkinter as tk
@@ -218,30 +220,46 @@ def _filtered_groups(values: Iterable[str], use_default_sort: bool = True) -> li
     return sorted(groups, key=group_sort_key if use_default_sort else None)
 
 
+def _build_boxplot_stat_labels(data: list[np.ndarray]) -> list[str]:
+    labels = []
+    for d in data:
+        vals = pd.to_numeric(pd.Series(d), errors="coerce").dropna().to_numpy(dtype=float)
+        if vals.size == 0:
+            labels.append("")
+            continue
+        q1, med, q3 = np.percentile(vals, [25, 50, 75])
+        dmin = float(np.min(vals))
+        dmax = float(np.max(vals))
+        labels.append(
+            f"n={vals.size}\n"
+            f"{dmin:.1f}/{q1:.1f}/{med:.1f}/{q3:.1f}/{dmax:.1f}"
+        )
+    return labels
+
+
 def write_boxplot(out_path: Path, df: pd.DataFrame, use_default_sort: bool = True):
     groups = _filtered_groups(df["group_key"].dropna().unique(), use_default_sort=use_default_sort)
     data = [df.loc[df["group_key"] == g, "plateau_mean"].dropna().values for g in groups]
-    plt.figure(figsize=(max(6, len(groups) * 0.75), 4.2))
-    plt.boxplot(data, tick_labels=groups, showfliers=False)
-    plt.xticks(rotation=45, ha="right", fontsize=8)
+    plt.figure(figsize=(max(7, len(groups) * 0.92), 5.0))
+    plt.boxplot(data, tick_labels=groups, showfliers=False, whis=(0, 100))
+    plt.xticks(rotation=35, ha="right", fontsize=8)
     plt.ylabel("plateau_mean")
     plt.ylim(0, 1000)
     plt.title("Plateau Mean by Condition")
     ax = plt.gca()
-    means = [float(np.mean(d)) if len(d) else np.nan for d in data]
-    cis = []
-    for d in data:
-        if len(d) >= 2:
-            sd = float(np.std(d, ddof=1))
-            ci = 1.96 * (sd / math.sqrt(len(d)))
-        else:
-            ci = float("nan")
-        cis.append(ci)
-    y_pad = max((np.nanmax(means) - np.nanmin(means)) * 0.06, 8.0) if len(means) > 0 else 8.0
-    labels = []
-    for m, ci in zip(means, cis):
-        labels.append(f"{m:.2f}짹{ci:.2f}" if np.isfinite(ci) else f"{m:.2f}")
-    annotate_boxplot(ax, list(range(1, len(groups) + 1)), data, labels, y_pad if np.isfinite(y_pad) else 8.0)
+    labels = _build_boxplot_stat_labels(data)
+    y_pad = max(10.0, (ax.get_ylim()[1] - ax.get_ylim()[0]) * 0.04)
+    annotate_boxplot(ax, list(range(1, len(groups) + 1)), data, labels, y_pad)
+    ax.text(
+        0.01,
+        0.02,
+        "Label: n and min/q1/median/q3/max",
+        transform=ax.transAxes,
+        fontsize=7,
+        va="bottom",
+        ha="left",
+        bbox=dict(boxstyle="round,pad=0.12", fc="white", ec="none", alpha=0.7),
+    )
     apply_xlim_padding(ax, len(groups))
     apply_boxplot_margins()
     plt.tight_layout()
@@ -291,7 +309,7 @@ def write_offset_plot(out_path: Path, df: pd.DataFrame, col: str, title: str, us
     y_pad = max((np.nanmax(means) - np.nanmin(means)) * 0.06, 8.0) if len(means) > 0 else 8.0
     labels = []
     for m, ci in zip(means, cis):
-        labels.append(f"{m:.2f}짹{ci:.2f}" if np.isfinite(ci) else f"{m:.2f}")
+        labels.append(f"{m:.2f}+/-{ci:.2f}" if np.isfinite(ci) else f"{m:.2f}")
     annotate_points(ax, list(range(len(groups))), means, labels, y_pad if np.isfinite(y_pad) else 8.0)
     apply_xlim_padding(ax, len(groups))
     plt.tight_layout()
@@ -458,31 +476,32 @@ def write_material_plot(out_path: Path, df: pd.DataFrame):
     if f.empty:
         return
     f["size_num"] = f["size"].apply(to_float_size)
-    f = f[f["size_num"] >= 8]
-    f = f.sort_values(["material", "size_num", "size"])
+    f["size_is_text"] = f["size_num"].isna().astype(int)
+    f = f.sort_values(["size_is_text", "size_num", "size", "material"])
     f["label"] = f["material"].astype(str) + "|" + f["size"].astype(str)
     labels = list(dict.fromkeys(f["label"].tolist()))
     data = [f.loc[f["label"] == l, "plateau_mean"].dropna().values for l in labels]
 
-    plt.figure(figsize=(max(6, len(labels) * 0.75), 4.2))
-    plt.boxplot(data, tick_labels=labels, showfliers=False)
-    plt.xticks(rotation=45, ha="right", fontsize=8)
+    plt.figure(figsize=(max(7, len(labels) * 0.92), 5.0))
+    plt.boxplot(data, tick_labels=labels, showfliers=False, whis=(0, 100))
+    plt.xticks(rotation=35, ha="right", fontsize=8)
     plt.ylabel("plateau_mean")
     plt.title("Material -> Size (Pad=Na)")
     plt.ylim(0, 1000)
     ax = plt.gca()
-    means = [float(np.mean(d)) if len(d) else np.nan for d in data]
-    cis = []
-    for d in data:
-        if len(d) >= 2:
-            sd = float(np.std(d, ddof=1))
-            ci = 1.96 * (sd / math.sqrt(len(d)))
-        else:
-            ci = float("nan")
-        cis.append(ci)
-    y_pad = max((np.nanmax(means) - np.nanmin(means)) * 0.06, 8.0) if len(means) > 0 else 8.0
-    labels_text = [f"{m:.2f}짹{ci:.2f}" if np.isfinite(ci) else f"{m:.2f}" for m, ci in zip(means, cis)]
-    annotate_boxplot(ax, list(range(1, len(labels) + 1)), data, labels_text, y_pad if np.isfinite(y_pad) else 8.0)
+    labels_text = _build_boxplot_stat_labels(data)
+    y_pad = max(10.0, (ax.get_ylim()[1] - ax.get_ylim()[0]) * 0.04)
+    annotate_boxplot(ax, list(range(1, len(labels) + 1)), data, labels_text, y_pad)
+    ax.text(
+        0.01,
+        0.02,
+        "Label: n and min/q1/median/q3/max",
+        transform=ax.transAxes,
+        fontsize=7,
+        va="bottom",
+        ha="left",
+        bbox=dict(boxstyle="round,pad=0.12", fc="white", ec="none", alpha=0.7),
+    )
     apply_xlim_padding(ax, len(labels))
     apply_boxplot_margins()
     plt.tight_layout()
@@ -504,25 +523,26 @@ def write_pad_plot(out_path: Path, df: pd.DataFrame):
     labels = list(dict.fromkeys(f["label"].tolist()))
     data = [f.loc[f["label"] == l, "plateau_mean"].dropna().values for l in labels]
 
-    plt.figure(figsize=(max(6, len(labels) * 0.75), 4.2))
-    plt.boxplot(data, tick_labels=labels, showfliers=False)
-    plt.xticks(rotation=45, ha="right", fontsize=8)
+    plt.figure(figsize=(max(7, len(labels) * 0.92), 5.0))
+    plt.boxplot(data, tick_labels=labels, showfliers=False, whis=(0, 100))
+    plt.xticks(rotation=35, ha="right", fontsize=8)
     plt.ylabel("plateau_mean")
     plt.title("Pad (Ag/Ni) by Size")
     plt.ylim(0, 1000)
     ax = plt.gca()
-    means = [float(np.mean(d)) if len(d) else np.nan for d in data]
-    cis = []
-    for d in data:
-        if len(d) >= 2:
-            sd = float(np.std(d, ddof=1))
-            ci = 1.96 * (sd / math.sqrt(len(d)))
-        else:
-            ci = float("nan")
-        cis.append(ci)
-    y_pad = max((np.nanmax(means) - np.nanmin(means)) * 0.06, 8.0) if len(means) > 0 else 8.0
-    labels_text = [f"{m:.2f}짹{ci:.2f}" if np.isfinite(ci) else f"{m:.2f}" for m, ci in zip(means, cis)]
-    annotate_boxplot(ax, list(range(1, len(labels) + 1)), data, labels_text, y_pad if np.isfinite(y_pad) else 8.0)
+    labels_text = _build_boxplot_stat_labels(data)
+    y_pad = max(10.0, (ax.get_ylim()[1] - ax.get_ylim()[0]) * 0.04)
+    annotate_boxplot(ax, list(range(1, len(labels) + 1)), data, labels_text, y_pad)
+    ax.text(
+        0.01,
+        0.02,
+        "Label: n and min/q1/median/q3/max",
+        transform=ax.transAxes,
+        fontsize=7,
+        va="bottom",
+        ha="left",
+        bbox=dict(boxstyle="round,pad=0.12", fc="white", ec="none", alpha=0.7),
+    )
     apply_xlim_padding(ax, len(labels))
     apply_boxplot_margins()
     plt.tight_layout()

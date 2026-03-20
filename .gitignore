@@ -1,0 +1,27 @@
+# Python cache
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Tool caches
+.pytest_cache/
+.mypy_cache/
+
+# Build / packaging outputs
+build/
+dist/
+*.egg-info/
+
+# Project analysis outputs
+out_csv/
+out_plot/
+validation_output/
+
+# OS/editor noise
+.DS_Store
+Thumbs.db

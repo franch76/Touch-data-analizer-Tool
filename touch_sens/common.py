@@ -48,12 +48,18 @@ def group_sort_key(group_key: str) -> tuple:
 
     is_human = 1 if material.lower().startswith("hu") else 0
 
-    size_order = {"8": 0, "10": 1, "12": 2, "14": 3}
-    size_key = size_order.get(str(size), 99)
+    size_s = str(size).strip()
+    m = re.search(r"\d+(?:\.\d+)?", size_s)
+    if m:
+        size_num = float(m.group(0))
+        size_is_text = 0
+    else:
+        size_num = float("inf")
+        size_is_text = 1
 
     pad_is_na = 0 if str(pad) == "Na" else 1
 
-    return (is_human, pad_is_na, material, size_key, pad)
+    return (is_human, size_is_text, size_num, material, pad_is_na, str(pad), size_s)
 
 
 def data_root_tag(path: Path) -> str:

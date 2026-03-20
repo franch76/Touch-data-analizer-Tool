@@ -37,6 +37,9 @@ def annotate_points(ax, xs, ys, labels, y_pad: float):
 def annotate_boxplot(ax, xs, data, labels, y_pad: float):
     y_min, y_max = ax.get_ylim()
     used = []
+    y_span = max(y_max - y_min, 1.0)
+    y_margin = max(y_pad * 0.6, y_span * 0.03)
+    min_gap = max(y_pad * 0.75, y_span * 0.06)
 
     for i, (x, vals, label) in enumerate(zip(xs, data, labels)):
         if len(vals) == 0:
@@ -44,27 +47,31 @@ def annotate_boxplot(ax, xs, data, labels, y_pad: float):
         d_min = float(np.min(vals))
         d_max = float(np.max(vals))
 
-        if i % 2 == 0:
-            y_text = min(d_max + y_pad, y_max - y_pad * 0.2)
+        prefer_top = (i % 2 == 0)
+        if prefer_top:
+            y_text = min(d_max + y_margin, y_max - y_margin * 0.4)
             va = "bottom"
         else:
-            y_text = max(d_min - y_pad, y_min + y_pad * 0.2)
+            y_text = max(d_min - y_margin, y_min + y_margin * 0.4)
             va = "top"
 
-        for _ in range(12):
-            if all(abs(y_text - uy) > y_pad * 0.8 for uy in used):
+        for _ in range(18):
+            if all(abs(y_text - uy) > min_gap for uy in used):
                 break
-            y_text = min(y_text + y_pad * 0.7, y_max - y_pad * 0.2)
+            if va == "bottom":
+                y_text = min(y_text + y_margin * 0.9, y_max - y_margin * 0.3)
+            else:
+                y_text = max(y_text - y_margin * 0.9, y_min + y_margin * 0.3)
         used.append(y_text)
 
-        x_jitter = (-0.15 if i % 2 == 0 else 0.15)
+        x_jitter = (-0.16 if i % 2 == 0 else 0.16)
         ax.text(
             x + x_jitter,
             y_text,
             label,
             ha="center",
             va=va,
-            fontsize=6,
+            fontsize=5.4,
             rotation=0,
             bbox=dict(boxstyle="round,pad=0.12", fc="white", ec="none", alpha=0.8),
             clip_on=True,
@@ -78,4 +85,3 @@ def apply_xlim_padding(ax, n_groups: int):
 
 def apply_boxplot_margins():
     return
-
