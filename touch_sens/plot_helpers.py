@@ -106,10 +106,10 @@ def annotate_boxplot(ax, xs, data, labels, y_pad: float):
         available_h = max(0.0, top_px - bottom_px)
         return row_members, max_h, (required_h <= available_h)
 
-    fontsize = 5.4
+    fontsize = 7.2
     packed = None
     row_gap_px = 2.0
-    while fontsize >= 4.0:
+    while fontsize >= 5.2:
         items = measure_with_font(fontsize)
         row_members, row_h, fits = pack_rows(items, row_gap_px)
         if fits:
@@ -119,7 +119,7 @@ def annotate_boxplot(ax, xs, data, labels, y_pad: float):
 
     if packed is None:
         # Fallback: minimal font and one label per row (still inside axes)
-        fontsize = 4.0
+        fontsize = 5.2
         items = measure_with_font(fontsize)
         row_h = max((it["h"] for it in items), default=10.0)
         row_members = [[(it, max(left_px, it["x_px"] - it["w"] * 0.5), min(right_px, it["x_px"] + it["w"] * 0.5))] for it in items]
