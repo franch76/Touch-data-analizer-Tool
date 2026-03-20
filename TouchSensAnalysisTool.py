@@ -220,21 +220,59 @@ def _filtered_groups(values: Iterable[str], use_default_sort: bool = True) -> li
     return sorted(groups, key=group_sort_key if use_default_sort else None)
 
 
-def _build_boxplot_stat_labels(data: list[np.ndarray]) -> list[str]:
+def _build_boxplot_n_labels(data: list[np.ndarray]) -> list[str]:
     labels = []
     for d in data:
         vals = pd.to_numeric(pd.Series(d), errors="coerce").dropna().to_numpy(dtype=float)
         if vals.size == 0:
             labels.append("")
             continue
+        labels.append(f"n={vals.size}")
+    return labels
+
+
+def _build_boxplot_detail_lines(group_labels: list[str], data: list[np.ndarray]) -> list[str]:
+    lines = ["Detail (index: min/q1/median/q3/max)"]
+    for i, (group, d) in enumerate(zip(group_labels, data), start=1):
+        vals = pd.to_numeric(pd.Series(d), errors="coerce").dropna().to_numpy(dtype=float)
+        if vals.size == 0:
+            continue
         q1, med, q3 = np.percentile(vals, [25, 50, 75])
         dmin = float(np.min(vals))
         dmax = float(np.max(vals))
-        labels.append(
-            f"n={vals.size}\n"
-            f"{dmin:.1f}/{q1:.1f}/{med:.1f}/{q3:.1f}/{dmax:.1f}"
-        )
-    return labels
+        g = str(group)
+        if len(g) > 18:
+            g = g[:17] + "~"
+        lines.append(f"{i:>2} {g}: {dmin:.1f}/{q1:.1f}/{med:.1f}/{q3:.1f}/{dmax:.1f}")
+    return lines
+
+
+def _draw_boxplot_detail_box(fig: plt.Figure, lines: list[str]):
+    if not lines:
+        return
+    max_rows = 24
+    hidden = max(0, len(lines) - max_rows)
+    shown = lines[:max_rows]
+    if hidden > 0:
+        shown.append(f"... (+{hidden} more)")
+    row_count = len(shown)
+    if row_count <= 12:
+        fs = 7.0
+    elif row_count <= 18:
+        fs = 6.2
+    else:
+        fs = 5.6
+    fig.text(
+        0.785,
+        0.98,
+        "\n".join(shown),
+        transform=fig.transFigure,
+        va="top",
+        ha="left",
+        fontsize=fs,
+        family="DejaVu Sans Mono",
+        bbox=dict(boxstyle="round,pad=0.22", fc="white", ec="#888888", alpha=0.92),
+    )
 
 
 def write_boxplot(out_path: Path, df: pd.DataFrame, use_default_sort: bool = True):
@@ -247,22 +285,25 @@ def write_boxplot(out_path: Path, df: pd.DataFrame, use_default_sort: bool = Tru
     plt.ylim(0, 1000)
     plt.title("Plateau Mean by Condition")
     ax = plt.gca()
-    labels = _build_boxplot_stat_labels(data)
+    labels = _build_boxplot_n_labels(data)
     y_pad = max(10.0, (ax.get_ylim()[1] - ax.get_ylim()[0]) * 0.04)
     annotate_boxplot(ax, list(range(1, len(groups) + 1)), data, labels, y_pad)
     ax.text(
         0.01,
         0.02,
-        "Label: n and min/q1/median/q3/max",
+        "Label: n only (detail in right-side box)",
         transform=ax.transAxes,
         fontsize=7,
         va="bottom",
         ha="left",
         bbox=dict(boxstyle="round,pad=0.12", fc="white", ec="none", alpha=0.7),
     )
+    fig = plt.gcf()
+    detail_lines = _build_boxplot_detail_lines(groups, data)
+    _draw_boxplot_detail_box(fig, detail_lines)
     apply_xlim_padding(ax, len(groups))
     apply_boxplot_margins()
-    plt.tight_layout()
+    plt.tight_layout(rect=(0.0, 0.0, 0.77, 1.0))
     out_path.parent.mkdir(parents=True, exist_ok=True)
     plt.savefig(out_path, dpi=150)
     plt.close()
@@ -489,22 +530,25 @@ def write_material_plot(out_path: Path, df: pd.DataFrame):
     plt.title("Material -> Size (Pad=Na)")
     plt.ylim(0, 1000)
     ax = plt.gca()
-    labels_text = _build_boxplot_stat_labels(data)
+    labels_text = _build_boxplot_n_labels(data)
     y_pad = max(10.0, (ax.get_ylim()[1] - ax.get_ylim()[0]) * 0.04)
     annotate_boxplot(ax, list(range(1, len(labels) + 1)), data, labels_text, y_pad)
     ax.text(
         0.01,
         0.02,
-        "Label: n and min/q1/median/q3/max",
+        "Label: n only (detail in right-side box)",
         transform=ax.transAxes,
         fontsize=7,
         va="bottom",
         ha="left",
         bbox=dict(boxstyle="round,pad=0.12", fc="white", ec="none", alpha=0.7),
     )
+    fig = plt.gcf()
+    detail_lines = _build_boxplot_detail_lines(labels, data)
+    _draw_boxplot_detail_box(fig, detail_lines)
     apply_xlim_padding(ax, len(labels))
     apply_boxplot_margins()
-    plt.tight_layout()
+    plt.tight_layout(rect=(0.0, 0.0, 0.77, 1.0))
     out_path.parent.mkdir(parents=True, exist_ok=True)
     plt.savefig(out_path, dpi=150)
     plt.close()
@@ -530,22 +574,25 @@ def write_pad_plot(out_path: Path, df: pd.DataFrame):
     plt.title("Pad (Ag/Ni) by Size")
     plt.ylim(0, 1000)
     ax = plt.gca()
-    labels_text = _build_boxplot_stat_labels(data)
+    labels_text = _build_boxplot_n_labels(data)
     y_pad = max(10.0, (ax.get_ylim()[1] - ax.get_ylim()[0]) * 0.04)
     annotate_boxplot(ax, list(range(1, len(labels) + 1)), data, labels_text, y_pad)
     ax.text(
         0.01,
         0.02,
-        "Label: n and min/q1/median/q3/max",
+        "Label: n only (detail in right-side box)",
         transform=ax.transAxes,
         fontsize=7,
         va="bottom",
         ha="left",
         bbox=dict(boxstyle="round,pad=0.12", fc="white", ec="none", alpha=0.7),
     )
+    fig = plt.gcf()
+    detail_lines = _build_boxplot_detail_lines(labels, data)
+    _draw_boxplot_detail_box(fig, detail_lines)
     apply_xlim_padding(ax, len(labels))
     apply_boxplot_margins()
-    plt.tight_layout()
+    plt.tight_layout(rect=(0.0, 0.0, 0.77, 1.0))
     out_path.parent.mkdir(parents=True, exist_ok=True)
     plt.savefig(out_path, dpi=150)
     plt.close()
