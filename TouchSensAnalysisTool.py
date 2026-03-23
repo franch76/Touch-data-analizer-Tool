@@ -262,16 +262,19 @@ def _draw_boxplot_detail_box(fig: plt.Figure, lines: list[str]):
         fs = 6.2
     else:
         fs = 5.6
-    fig.text(
-        0.785,
-        0.98,
+    panel = fig.add_axes([0.70, 0.12, 0.29, 0.80])
+    panel.set_axis_off()
+    panel.text(
+        0.0,
+        1.0,
         "\n".join(shown),
-        transform=fig.transFigure,
         va="top",
         ha="left",
         fontsize=fs,
         family="DejaVu Sans Mono",
+        transform=panel.transAxes,
         bbox=dict(boxstyle="round,pad=0.22", fc="white", ec="#888888", alpha=0.92),
+        clip_on=True,
     )
 
 
@@ -303,7 +306,7 @@ def write_boxplot(out_path: Path, df: pd.DataFrame, use_default_sort: bool = Tru
     _draw_boxplot_detail_box(fig, detail_lines)
     apply_xlim_padding(ax, len(groups))
     apply_boxplot_margins()
-    plt.tight_layout(rect=(0.0, 0.0, 0.77, 1.0))
+    fig.subplots_adjust(left=0.08, right=0.68, bottom=0.18, top=0.90)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     plt.savefig(out_path, dpi=150)
     plt.close()
@@ -548,7 +551,7 @@ def write_material_plot(out_path: Path, df: pd.DataFrame):
     _draw_boxplot_detail_box(fig, detail_lines)
     apply_xlim_padding(ax, len(labels))
     apply_boxplot_margins()
-    plt.tight_layout(rect=(0.0, 0.0, 0.77, 1.0))
+    fig.subplots_adjust(left=0.08, right=0.68, bottom=0.18, top=0.90)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     plt.savefig(out_path, dpi=150)
     plt.close()
@@ -592,7 +595,7 @@ def write_pad_plot(out_path: Path, df: pd.DataFrame):
     _draw_boxplot_detail_box(fig, detail_lines)
     apply_xlim_padding(ax, len(labels))
     apply_boxplot_margins()
-    plt.tight_layout(rect=(0.0, 0.0, 0.77, 1.0))
+    fig.subplots_adjust(left=0.08, right=0.68, bottom=0.18, top=0.90)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     plt.savefig(out_path, dpi=150)
     plt.close()
