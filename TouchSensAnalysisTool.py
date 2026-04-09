@@ -20,7 +20,19 @@ import pandas as pd
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
-matplotlib.rcParams["font.family"] = ["Malgun Gothic", "NanumGothic", "AppleGothic", "DejaVu Sans"]
+from matplotlib import font_manager
+
+
+def _pick_font_family() -> str:
+    preferred = ["Malgun Gothic", "NanumGothic", "AppleGothic", "DejaVu Sans"]
+    available = {f.name for f in font_manager.fontManager.ttflist}
+    for name in preferred:
+        if name in available:
+            return name
+    return "DejaVu Sans"
+
+
+matplotlib.rcParams["font.family"] = [_pick_font_family()]
 matplotlib.rcParams["axes.unicode_minus"] = False
 
 try:
@@ -32,7 +44,7 @@ except Exception:  # pragma: no cover - GUI only
     messagebox = None
     ttk = None
 
-from touch_sens.analysis import analyze_series, safe_parse_time
+from touch_sens.analysis import analyze_series, build_contact_mask, safe_parse_time
 from touch_sens.common import (
     build_sample_id,
     data_root_tag,
@@ -121,7 +133,9 @@ def write_tuning_plot(out_path: Path, x: np.ndarray, y: np.ndarray, title: str, 
     ax0.grid(True, alpha=0.3)
     ax0.set_ylim(0, 1000)
     _shade_contact(ax0, x, contact_mask)
-    ax0.legend(loc="upper right", fontsize=8)
+    h0, l0 = ax0.get_legend_handles_labels()
+    if h0:
+        ax0.legend(loc="upper right", fontsize=8)
 
     ax1 = axes[1]
     ax1.plot(x, y, label="Deviation", color="tab:orange", linewidth=1.0, alpha=0.9)
@@ -152,7 +166,9 @@ def write_tuning_plot(out_path: Path, x: np.ndarray, y: np.ndarray, title: str, 
     ax2.grid(True, alpha=0.3)
     ax2.set_ylim(0, 1000)
     _shade_contact(ax2, x, contact_mask)
-    ax2.legend(loc="upper right", fontsize=8)
+    h2, l2 = ax2.get_legend_handles_labels()
+    if h2:
+        ax2.legend(loc="upper right", fontsize=8)
 
     axes[-1].set_xlabel("Time (ms, relative)" if time_ok else "Index")
     fig.tight_layout()
@@ -497,6 +513,7 @@ def write_analysis_guide(output_root: Path):
 ## Core Logic
 - Idle/noise estimation from lower-activity samples
 - Contact detection using dynamic threshold and minimum run length
+- Optional fallback contact detection (drift-corrected sigma, then quantile threshold)
 - Plateau extraction from upper quantile of contact samples
 - Replicate QC and aggregation
 
@@ -505,8 +522,10 @@ def write_analysis_guide(output_root: Path):
 - `raw_summary.csv`: selected raw columns
 - `summary.csv`: replicate-aggregated summary
 - `group_stats.csv`: group-level mean/std/CI
+- `comparison_contact_basis.csv`: side-by-side comparison for `deviation` vs `reading` (when `Contact=both`)
 - `plots/`: waveform, tuning, boxplot, overlay, dispersion images
 - `analysis.log`: progress/errors
+- `contact_mode`: detection mode used per file (`sigma`, `drift_sigma`, `quantile_xx`, ...)
 
 ## Filter
 - GUI filter supports `Material`, `Size`, `Pad`
@@ -601,6 +620,85 @@ def write_pad_plot(out_path: Path, df: pd.DataFrame):
     plt.close()
 
 
+def _resolve_contact_bases(contact_basis: str) -> list[str]:
+    mode = str(contact_basis or "deviation").strip().lower()
+    if mode == "both":
+        return ["deviation", "reading"]
+    if mode in ("deviation", "reading"):
+        return [mode]
+    return ["deviation"]
+
+
+def _reading_contact_mask(
+    df: pd.DataFrame,
+    valid: np.ndarray,
+    contact_fallback_enabled: bool = False,
+    contact_fallback_quantile: float = 0.85,
+) -> tuple[Optional[np.ndarray], float, str]:
+    if "Reading_Button0" not in df.columns:
+        return None, float("nan"), "missing_reading"
+    reading = pd.to_numeric(df.get("Reading_Button0"), errors="coerce").to_numpy(dtype=float)
+    baseline = (
+        pd.to_numeric(df.get("Baseline_Button0"), errors="coerce").to_numpy(dtype=float)
+        if "Baseline_Button0" in df.columns
+        else np.zeros(len(reading), dtype=float)
+    )
+    signal = reading - baseline
+    return build_contact_mask(
+        signal,
+        valid,
+        enable_fallback=contact_fallback_enabled,
+        fallback_quantile=contact_fallback_quantile,
+    )
+
+
+def _write_contact_basis_comparison(out_path: Path, df_qc_all: pd.DataFrame):
+    if df_qc_all.empty or "contact_basis" not in df_qc_all.columns:
+        return
+    bases = sorted([b for b in df_qc_all["contact_basis"].dropna().unique() if str(b).strip()])
+    if len(bases) < 2:
+        return
+
+    key_cols = ["source_file", "serial", "material", "size", "pad", "material_option", "group_key", "rep_id"]
+    metric_cols = [
+        "plateau_mean",
+        "plateau_median",
+        "plateau_trimmed_mean",
+        "contact_mean",
+        "contact_p95",
+        "contact_duration_ms",
+        "plateau_duration_ms",
+        "snr_plateau",
+        "contact_mode",
+        "qc_valid",
+        "qc_reason",
+    ]
+    use_cols = [c for c in key_cols + ["contact_basis"] + metric_cols if c in df_qc_all.columns]
+    base = df_qc_all[use_cols].copy()
+    comp = base.pivot_table(
+        index=[c for c in key_cols if c in base.columns],
+        columns="contact_basis",
+        values=[c for c in metric_cols if c in base.columns],
+        aggfunc="first",
+    )
+    if comp.empty:
+        return
+    comp.columns = [f"{m}_{b}" for (m, b) in comp.columns]
+    comp = comp.reset_index()
+    if "plateau_mean_deviation" in comp.columns and "plateau_mean_reading" in comp.columns:
+        comp["delta_plateau_mean_reading_minus_deviation"] = (
+            pd.to_numeric(comp["plateau_mean_reading"], errors="coerce")
+            - pd.to_numeric(comp["plateau_mean_deviation"], errors="coerce")
+        )
+    if "contact_duration_ms_deviation" in comp.columns and "contact_duration_ms_reading" in comp.columns:
+        comp["delta_contact_duration_ms_reading_minus_deviation"] = (
+            pd.to_numeric(comp["contact_duration_ms_reading"], errors="coerce")
+            - pd.to_numeric(comp["contact_duration_ms_deviation"], errors="coerce")
+        )
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    comp.to_csv(out_path, index=False, encoding="utf-8-sig")
+
+
 def analyze_folder(
     data_root: Path,
     output_base: Path,
@@ -622,6 +720,9 @@ def analyze_folder(
     descriptive_enabled: bool = False,
     descriptive_group_by: str = "material",
     descriptive_scope: str = "selected",
+    contact_basis: str = "deviation",
+    contact_fallback_enabled: bool = True,
+    contact_fallback_quantile: float = 0.85,
 ):
     timestamp = dt.datetime.now().strftime("%Y%m%d_%H%M%S")
     tag = data_root_tag(data_root)
@@ -641,7 +742,9 @@ def analyze_folder(
     error_files: list[str] = []
 
     records = []
-    idle_contact_accum: dict[str, dict[str, list[float]]] = {}
+    idle_contact_accum: dict[str, dict[str, dict[str, list[float]]]] = {}
+    basis_modes = _resolve_contact_bases(contact_basis)
+    log_line(log_fp, f"[CONTACT_BASIS] {','.join(basis_modes)}", log_cb)
 
     group_fields = list(group_by) if group_by else ["material", "size", "pad"]
     token_filters = token_filters or {}
@@ -687,7 +790,6 @@ def analyze_folder(
             base_stem, rep_id = extract_replicate_id(csv_path.stem)
             df = pd.read_csv(csv_path)
             x, y, valid, time_ok = safe_parse_time(df)
-            metrics = analyze_series(x, y, valid, time_ok)
         except KeyError as e:
             log_line(log_fp, f"[MISSING_COL] {csv_path.name}: {e}", log_cb)
             error_files.append(csv_path.name)
@@ -698,96 +800,132 @@ def analyze_folder(
             continue
 
         rel = csv_path.relative_to(data_root)
+        reading_mask = None
+        reading_level = float("nan")
+        reading_mode = "none"
+        if "reading" in basis_modes:
+            reading_mask, reading_level, reading_mode = _reading_contact_mask(
+                df,
+                valid,
+                contact_fallback_enabled=contact_fallback_enabled,
+                contact_fallback_quantile=contact_fallback_quantile,
+            )
+        for basis in basis_modes:
+            contact_mask_override = None
+            contact_level_override = None
+            contact_mode_override = None
+            if basis == "reading":
+                if reading_mask is None:
+                    log_line(log_fp, f"[READING_SKIP] {csv_path.name}: missing Reading_Button0", log_cb)
+                    continue
+                contact_mask_override = reading_mask
+                contact_level_override = reading_level
+                contact_mode_override = reading_mode
 
-        if waveform_mode in ("individual", "all"):
-            plot_path = output_root / "plots" / "waveforms" / rel.parent / f"{csv_path.stem}_waveform.png"
             try:
-                write_plot_per_file(plot_path, x, y, csv_path.name, time_ok, metrics)
+                metrics = analyze_series(
+                    x,
+                    y,
+                    valid,
+                    time_ok,
+                    contact_mask_override=contact_mask_override,
+                    contact_level_override=contact_level_override,
+                    contact_mode_override=contact_mode_override,
+                    contact_fallback_enabled=contact_fallback_enabled,
+                    contact_fallback_quantile=contact_fallback_quantile,
+                )
             except Exception as e:
-                log_line(log_fp, f"[PLOT_FAIL] {csv_path.name}: {e}", log_cb)
+                log_line(log_fp, f"[ANALYZE_FAIL] {csv_path.name} ({basis}): {e}", log_cb)
+                continue
 
-        if tuning_mode in ("individual", "all"):
-            try:
-                tuning_path = output_root / "plots" / "tuning" / rel.parent / f"{csv_path.stem}_tuning.png"
-                write_tuning_plot(tuning_path, x, y, csv_path.name, time_ok, metrics, df)
-            except Exception as e:
-                log_line(log_fp, f"[TUNING_PLOT_FAIL] {csv_path.name}: {e}", log_cb)
+            plot_suffix = "" if len(basis_modes) == 1 else f"_{basis}"
+            basis_plot_root = output_root / "plots" / (basis if len(basis_modes) > 1 else "")
+            if waveform_mode in ("individual", "all"):
+                plot_path = basis_plot_root / "waveforms" / rel.parent / f"{csv_path.stem}_waveform{plot_suffix}.png"
+                try:
+                    write_plot_per_file(plot_path, x, y, csv_path.name, time_ok, metrics)
+                except Exception as e:
+                    log_line(log_fp, f"[PLOT_FAIL] {csv_path.name} ({basis}): {e}", log_cb)
 
-        if tuning_mode in ("idle_contact_hist", "all"):
-            try:
-                state = pd.to_numeric(df.get("State_Button0"), errors="coerce").to_numpy(dtype=float) \
-                    if "State_Button0" in df.columns else None
-                contact_mask = (state > 0) if state is not None else metrics.get("contact_mask")
-                hist_path = output_root / "plots" / "tuning" / rel.parent / f"{csv_path.stem}_idle_contact_hist.png"
-                write_idle_contact_hist(hist_path, y, metrics, contact_mask)
-            except Exception as e:
-                log_line(log_fp, f"[TUNING_HIST_FAIL] {csv_path.name}: {e}", log_cb)
+            if tuning_mode in ("individual", "all"):
+                try:
+                    tuning_path = basis_plot_root / "tuning" / rel.parent / f"{csv_path.stem}_tuning{plot_suffix}.png"
+                    write_tuning_plot(tuning_path, x, y, csv_path.name, time_ok, metrics, df)
+                except Exception as e:
+                    log_line(log_fp, f"[TUNING_PLOT_FAIL] {csv_path.name} ({basis}): {e}", log_cb)
 
-        if tuning_mode in ("material_accumulated", "all") and option_key:
-            try:
-                idle_mask = metrics.get("idle_mask")
-                contact_mask = metrics.get("contact_mask")
-                if idle_mask is not None and contact_mask is not None:
-                    bucket = idle_contact_accum.setdefault(option_key, {"idle": [], "contact": []})
-                    bucket["idle"].extend(y[idle_mask].tolist())
-                    bucket["contact"].extend(y[contact_mask].tolist())
-            except Exception:
-                pass
+            if tuning_mode in ("idle_contact_hist", "all"):
+                try:
+                    state = pd.to_numeric(df.get("State_Button0"), errors="coerce").to_numpy(dtype=float) \
+                        if "State_Button0" in df.columns else None
+                    contact_mask = (state > 0) if state is not None else metrics.get("contact_mask")
+                    hist_path = basis_plot_root / "tuning" / rel.parent / f"{csv_path.stem}_idle_contact_hist{plot_suffix}.png"
+                    write_idle_contact_hist(hist_path, y, metrics, contact_mask)
+                except Exception as e:
+                    log_line(log_fp, f"[TUNING_HIST_FAIL] {csv_path.name} ({basis}): {e}", log_cb)
 
-        plateau_mask = metrics["plateau_mask"]
-        idle_samples = metrics["idle_samples"]
-        baseline = float(np.median(idle_samples)) if len(idle_samples) > 0 else 0.0
-        plateau_signal = y[plateau_mask] - baseline if plateau_mask is not None else np.array([])
+            if tuning_mode in ("material_accumulated", "all") and option_key:
+                try:
+                    idle_mask = metrics.get("idle_mask")
+                    contact_mask = metrics.get("contact_mask")
+                    if idle_mask is not None and contact_mask is not None:
+                        by_basis = idle_contact_accum.setdefault(basis, {})
+                        bucket = by_basis.setdefault(option_key, {"idle": [], "contact": []})
+                        bucket["idle"].extend(y[idle_mask].tolist())
+                        bucket["contact"].extend(y[contact_mask].tolist())
+                except Exception:
+                    pass
 
-        group_key = meta.group_key(group_fields)
-        records.append(
-            {
-                "serial": meta.serial,
-                "material": meta.material,
-                "size": meta.size,
-                "pad": meta.pad,
-                "material_option": option_key,
-                "group_key": group_key,
-                "sample_id": build_sample_id(meta, group_fields, base_stem),
-                "rep_id": rep_id,
-                "source_file": str(csv_path.name),
-                "noise_sigma_idle": metrics["noise_sigma_idle"],
-                "idle_p99": metrics["idle_p99"],
-                "contact_mean": metrics["contact_mean"],
-                "contact_p95": metrics["contact_p95"],
-                "plateau_mean": metrics["plateau_mean"],
-                "plateau_median": metrics.get("plateau_median", np.nan),
-                "plateau_trimmed_mean": metrics.get("plateau_trimmed_mean", np.nan),
-                "contact_duration_ms": metrics["contact_duration_ms"],
-                "plateau_duration_ms": metrics["plateau_duration_ms"],
-                "snr_plateau": (metrics["plateau_mean"] / metrics["noise_sigma_idle"])
-                if np.isfinite(metrics["noise_sigma_idle"]) and metrics["noise_sigma_idle"] != 0
-                else np.nan,
-                "threshold_mean": float(pd.to_numeric(df.get("Threshold_Button0"), errors="coerce").mean())
-                if "Threshold_Button0" in df.columns else np.nan,
-                "plateau_signal": plateau_signal,
-            }
-        )
+            plateau_mask = metrics["plateau_mask"]
+            idle_samples = metrics["idle_samples"]
+            baseline = float(np.median(idle_samples)) if len(idle_samples) > 0 else 0.0
+            plateau_signal = y[plateau_mask] - baseline if plateau_mask is not None else np.array([])
+
+            group_key = meta.group_key(group_fields)
+            sample_id = build_sample_id(meta, group_fields, base_stem) + f"|contact_basis={basis}"
+            records.append(
+                {
+                    "serial": meta.serial,
+                    "material": meta.material,
+                    "size": meta.size,
+                    "pad": meta.pad,
+                    "material_option": option_key,
+                    "group_key": group_key,
+                    "sample_id": sample_id,
+                    "rep_id": rep_id,
+                    "source_file": str(csv_path.name),
+                    "contact_basis": basis,
+                    "noise_sigma_idle": metrics["noise_sigma_idle"],
+                    "idle_p99": metrics["idle_p99"],
+                    "contact_mean": metrics["contact_mean"],
+                    "contact_p95": metrics["contact_p95"],
+                    "plateau_mean": metrics["plateau_mean"],
+                    "plateau_median": metrics.get("plateau_median", np.nan),
+                    "plateau_trimmed_mean": metrics.get("plateau_trimmed_mean", np.nan),
+                    "contact_duration_ms": metrics["contact_duration_ms"],
+                    "plateau_duration_ms": metrics["plateau_duration_ms"],
+                    "snr_plateau": (metrics["plateau_mean"] / metrics["noise_sigma_idle"])
+                    if np.isfinite(metrics["noise_sigma_idle"]) and metrics["noise_sigma_idle"] != 0
+                    else np.nan,
+                    "threshold_mean": float(pd.to_numeric(df.get("Threshold_Button0"), errors="coerce").mean())
+                    if "Threshold_Button0" in df.columns else np.nan,
+                    "plateau_signal": plateau_signal,
+                    "contact_mode": metrics.get("contact_mode", ""),
+                }
+            )
+            analyzed_files.append(f"{csv_path.name} [{basis}]")
 
     df = pd.DataFrame(records)
     if df.empty:
         log_line(log_fp, "[NO_VALID_DATA]", log_cb)
         return output_root
 
-    df_rep, df_qc = aggregate_replicates(
-        df,
-        agg_metric=replicate_agg,
-        metric_col=rep_metric_col,
-        min_plateau_ms=min_plateau_ms,
-        min_snr=min_snr,
-        min_valid_reps=min_valid_reps,
-    )
-    qc_path = output_root / "raw_summary_qc.csv"
-    df_qc.to_csv(qc_path, index=False, encoding="utf-8-sig")
-
-    df_used = df_rep.copy()
+    basis_values = sorted([b for b in df["contact_basis"].dropna().unique() if str(b).strip()])
+    if not basis_values:
+        basis_values = ["deviation"]
 
     raw_summary_cols = [
+        "contact_basis",
         "serial",
         "material",
         "size",
@@ -808,14 +946,13 @@ def analyze_folder(
         "plateau_duration_ms",
         "snr_plateau",
         "threshold_mean",
+        "contact_mode",
         "qc_valid",
         "qc_reason",
         "plateau_signal",
     ]
-    raw_summary_path = output_root / "raw_summary.csv"
-    df_qc.reindex(columns=raw_summary_cols).to_csv(raw_summary_path, index=False, encoding="utf-8-sig")
-
     summary_cols = [
+        "contact_basis",
         "serial",
         "material",
         "size",
@@ -838,68 +975,85 @@ def analyze_folder(
         "plateau_rep",
         "rep_source_files",
     ]
-    summary_path = output_root / "summary.csv"
-    df_used.reindex(columns=summary_cols).to_csv(summary_path, index=False, encoding="utf-8-sig")
-
-    stats_df = compute_group_stats(df_used)
-    stats_path = output_root / "group_stats.csv"
-    stats_df.to_csv(stats_path, index=False, encoding="utf-8-sig")
-
-    if descriptive_enabled:
-        desc_src = df_qc.copy()
-        if (
-            descriptive_scope == "selected"
-            and not all_data_mode
-            and token_filters
-            and token_filters.get(descriptive_group_by)
-            and descriptive_group_by in desc_src.columns
-        ):
-            desc_src = desc_src[desc_src[descriptive_group_by].isin(token_filters[descriptive_group_by])]
-        desc_df = build_descriptive_stats(desc_src, descriptive_group_by)
-        if desc_df.empty:
-            log_line(log_fp, f"[DESC_EMPTY] group_by={descriptive_group_by}, scope={descriptive_scope}", log_cb)
-        else:
-            desc_path = output_root / f"descriptive_{descriptive_group_by}_{descriptive_scope}.csv"
-            desc_df.to_csv(desc_path, index=False, encoding="utf-8-sig")
-            log_line(log_fp, f"[DESC_DONE] {desc_path.name}", log_cb)
-
+    rep_frames: list[pd.DataFrame] = []
+    qc_frames: list[pd.DataFrame] = []
+    stats_frames: list[pd.DataFrame] = []
     use_default_sort = group_fields == ["material", "size", "pad"]
-    plots_dir = output_root / "plots"
-    if boxplot_mode in ("overall", "both"):
-        write_boxplot(plots_dir / "boxplot_plateau_mean.png", df_used, use_default_sort=use_default_sort)
-    if waveform_mode in ("material_accumulated", "all"):
-        write_overlay_by_key(
-            plots_dir / "overlay_material_options",
-            df_qc,
-            "material_option",
-            "Material Overlay",
-        )
-        write_overlay_plots(plots_dir / "overlay_groups", df_qc)
-    write_material_plot(plots_dir / "material_size_padNa.png", df_used)
-    write_pad_plot(plots_dir / "pad_ag_ni_by_size.png", df_used)
-    if tuning_mode in ("material_accumulated", "all"):
-        write_dispersion_by_key(
-            plots_dir / "dispersion_material_options",
-            df_used,
-            "material_option",
-            "Dispersion by Material Option",
-        )
-        for key, vals in idle_contact_accum.items():
-            if not vals["idle"] or not vals["contact"]:
-                continue
-            out_path = plots_dir / "tuning" / "accumulated" / f"idle_contact_hist_{safe_filename(key)}.png"
-            write_idle_contact_hist_arrays(
-                out_path,
-                np.array(vals["idle"], dtype=float),
-                np.array(vals["contact"], dtype=float),
-                f"Idle vs Contact (Accumulated) - {key}",
-            )
 
-    mat_root = plots_dir / "materials"
-    material_targets = sorted(df_used["material_option"].dropna().unique())
-    if material_targets:
+    for basis in basis_values:
+        df_basis = df[df["contact_basis"] == basis].copy()
+        if df_basis.empty:
+            continue
+        df_rep, df_qc = aggregate_replicates(
+            df_basis,
+            agg_metric=replicate_agg,
+            metric_col=rep_metric_col,
+            min_plateau_ms=min_plateau_ms,
+            min_snr=min_snr,
+            min_valid_reps=min_valid_reps,
+        )
+        df_rep["contact_basis"] = basis
+        df_qc["contact_basis"] = basis
+        rep_frames.append(df_rep)
+        qc_frames.append(df_qc)
+
+        stats_df = compute_group_stats(df_rep.copy())
+        if not stats_df.empty:
+            stats_df["contact_basis"] = basis
+            stats_frames.append(stats_df)
+
+        if descriptive_enabled:
+            desc_src = df_qc.copy()
+            if (
+                descriptive_scope == "selected"
+                and not all_data_mode
+                and token_filters
+                and token_filters.get(descriptive_group_by)
+                and descriptive_group_by in desc_src.columns
+            ):
+                desc_src = desc_src[desc_src[descriptive_group_by].isin(token_filters[descriptive_group_by])]
+            desc_df = build_descriptive_stats(desc_src, descriptive_group_by)
+            if not desc_df.empty:
+                desc_df["contact_basis"] = basis
+                desc_name = f"descriptive_{descriptive_group_by}_{descriptive_scope}_{basis}.csv"
+                desc_df.to_csv(output_root / desc_name, index=False, encoding="utf-8-sig")
+                log_line(log_fp, f"[DESC_DONE] {desc_name}", log_cb)
+
+        plots_dir = output_root / "plots" / (basis if len(basis_values) > 1 else "")
+        if boxplot_mode in ("overall", "both"):
+            write_boxplot(plots_dir / "boxplot_plateau_mean.png", df_rep, use_default_sort=use_default_sort)
+        if waveform_mode in ("material_accumulated", "all"):
+            write_overlay_by_key(
+                plots_dir / "overlay_material_options",
+                df_qc,
+                "material_option",
+                "Material Overlay",
+            )
+            write_overlay_plots(plots_dir / "overlay_groups", df_qc)
+        write_material_plot(plots_dir / "material_size_padNa.png", df_rep)
+        write_pad_plot(plots_dir / "pad_ag_ni_by_size.png", df_rep)
+        if tuning_mode in ("material_accumulated", "all"):
+            write_dispersion_by_key(
+                plots_dir / "dispersion_material_options",
+                df_rep,
+                "material_option",
+                "Dispersion by Material Option",
+            )
+            for key, vals in idle_contact_accum.get(basis, {}).items():
+                if not vals["idle"] or not vals["contact"]:
+                    continue
+                out_path = plots_dir / "tuning" / "accumulated" / f"idle_contact_hist_{safe_filename(key)}.png"
+                write_idle_contact_hist_arrays(
+                    out_path,
+                    np.array(vals["idle"], dtype=float),
+                    np.array(vals["contact"], dtype=float),
+                    f"Idle vs Contact (Accumulated) - {key}",
+                )
+
+        mat_root = plots_dir / "materials"
+        material_targets = sorted(df_rep["material_option"].dropna().unique())
         for mat in material_targets:
-            sub_df = df_used[df_used["material_option"].astype(str) == mat]
+            sub_df = df_rep[df_rep["material_option"].astype(str) == mat]
             if sub_df.empty:
                 continue
             mat_dir = mat_root / safe_filename(mat)
@@ -912,11 +1066,41 @@ def analyze_folder(
                     "material_option",
                     "Material Overlay",
                 )
-            if waveform_mode in ("material_accumulated", "all"):
                 write_overlay_plots(mat_dir / "overlay_groups", df_qc[df_qc["material_option"] == mat])
             if tuning_mode in ("material_accumulated", "all"):
-                write_dispersion_by_key(mat_dir / "dispersion_material_option", sub_df, "material_option",
-                                        "Dispersion by Material Option")
+                write_dispersion_by_key(
+                    mat_dir / "dispersion_material_option",
+                    sub_df,
+                    "material_option",
+                    "Dispersion by Material Option",
+                )
+
+    if not rep_frames or not qc_frames:
+        log_line(log_fp, "[NO_VALID_DATA]", log_cb)
+        return output_root
+
+    df_used_all = pd.concat(rep_frames, ignore_index=True)
+    df_qc_all = pd.concat(qc_frames, ignore_index=True)
+    stats_all = pd.concat(stats_frames, ignore_index=True) if stats_frames else pd.DataFrame()
+
+    df_qc_all.to_csv(output_root / "raw_summary_qc.csv", index=False, encoding="utf-8-sig")
+    df_qc_all.reindex(columns=raw_summary_cols).to_csv(output_root / "raw_summary.csv", index=False, encoding="utf-8-sig")
+    df_used_all.reindex(columns=summary_cols).to_csv(output_root / "summary.csv", index=False, encoding="utf-8-sig")
+    stats_all.to_csv(output_root / "group_stats.csv", index=False, encoding="utf-8-sig")
+
+    if str(contact_basis).strip().lower() == "both" or len(basis_values) > 1:
+        for basis in basis_values:
+            q = df_qc_all[df_qc_all["contact_basis"] == basis].copy()
+            r = df_used_all[df_used_all["contact_basis"] == basis].copy()
+            s = stats_all[stats_all["contact_basis"] == basis].copy() if not stats_all.empty else pd.DataFrame()
+            q.to_csv(output_root / f"raw_summary_qc_{basis}.csv", index=False, encoding="utf-8-sig")
+            q.reindex(columns=raw_summary_cols).to_csv(
+                output_root / f"raw_summary_{basis}.csv", index=False, encoding="utf-8-sig"
+            )
+            r.reindex(columns=summary_cols).to_csv(output_root / f"summary_{basis}.csv", index=False, encoding="utf-8-sig")
+            s.to_csv(output_root / f"group_stats_{basis}.csv", index=False, encoding="utf-8-sig")
+
+    _write_contact_basis_comparison(output_root / "comparison_contact_basis.csv", df_qc_all)
 
     write_analysis_guide(output_root)
 
@@ -962,6 +1146,9 @@ def run_gui():
     descriptive_enabled_var = tk.BooleanVar(value=False)
     descriptive_group_by_var = tk.StringVar(value="material")
     descriptive_scope_var = tk.StringVar(value="selected")
+    contact_basis_var = tk.StringVar(value="deviation")
+    contact_fallback_var = tk.BooleanVar(value=True)
+    contact_fallback_q_var = tk.StringVar(value="0.85")
 
     detected_material_vars: dict[str, tk.BooleanVar] = {}
     detected_size_vars: dict[str, tk.BooleanVar] = {}
@@ -1031,6 +1218,11 @@ def run_gui():
                     token_filters["size"] = sizes
                 if pads:
                     token_filters["pad"] = pads
+            try:
+                fallback_q = float(contact_fallback_q_var.get())
+            except Exception:
+                fallback_q = 0.85
+            fallback_q = max(0.50, min(0.99, fallback_q))
 
             out_path = analyze_folder(
                 Path(input_var.get()),
@@ -1070,6 +1262,9 @@ def run_gui():
                 descriptive_enabled=descriptive_enabled_var.get(),
                 descriptive_group_by=descriptive_group_by_var.get(),
                 descriptive_scope=descriptive_scope_var.get(),
+                contact_basis=contact_basis_var.get(),
+                contact_fallback_enabled=contact_fallback_var.get(),
+                contact_fallback_quantile=fallback_q,
             )
             ui_log(f"[UI] DONE: {out_path}")
             set_status("Completed")
@@ -1201,26 +1396,49 @@ def run_gui():
     ttk.Checkbutton(options_frame, text="materials", variable=boxplot_materials_var).pack(side="left", padx=6)
     ttk.Checkbutton(options_frame, text="overall", variable=boxplot_overall_var).pack(side="left", padx=6)
 
-    ttk.Label(options_frame, text="Descriptive").pack(side="left", padx=(12, 0))
-    ttk.Checkbutton(options_frame, text="enable", variable=descriptive_enabled_var).pack(side="left", padx=6)
-    ttk.Label(options_frame, text="group").pack(side="left")
+    options_frame2 = ttk.Frame(top_frame)
+    options_frame2.grid(row=6, column=1, sticky="w", padx=8, pady=(0, 6))
+
+    ttk.Label(options_frame2, text="Descriptive").pack(side="left")
+    ttk.Checkbutton(options_frame2, text="enable", variable=descriptive_enabled_var).pack(side="left", padx=6)
+    ttk.Label(options_frame2, text="group").pack(side="left")
     desc_group_combo = ttk.Combobox(
-        options_frame,
+        options_frame2,
         textvariable=descriptive_group_by_var,
         values=("material", "size", "pad"),
         width=8,
         state="readonly",
     )
     desc_group_combo.pack(side="left", padx=4)
-    ttk.Label(options_frame, text="scope").pack(side="left")
+    ttk.Label(options_frame2, text="scope").pack(side="left")
     desc_scope_combo = ttk.Combobox(
-        options_frame,
+        options_frame2,
         textvariable=descriptive_scope_var,
         values=("selected", "overall"),
         width=8,
         state="readonly",
     )
     desc_scope_combo.pack(side="left", padx=4)
+
+    ttk.Label(options_frame2, text="Contact").pack(side="left", padx=(12, 0))
+    contact_basis_combo = ttk.Combobox(
+        options_frame2,
+        textvariable=contact_basis_var,
+        values=("deviation", "reading", "both"),
+        width=10,
+        state="readonly",
+    )
+    contact_basis_combo.pack(side="left", padx=4)
+    ttk.Checkbutton(options_frame2, text="fallback", variable=contact_fallback_var).pack(side="left", padx=(8, 2))
+    ttk.Label(options_frame2, text="q").pack(side="left")
+    fallback_q_combo = ttk.Combobox(
+        options_frame2,
+        textvariable=contact_fallback_q_var,
+        values=("0.80", "0.85", "0.90", "0.95"),
+        width=5,
+        state="readonly",
+    )
+    fallback_q_combo.pack(side="left", padx=4)
 
     mid_frame = ttk.Frame(root, padding=(8, 6))
     mid_frame.grid(row=1, column=0, sticky="ew")
